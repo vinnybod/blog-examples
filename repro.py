@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.1: with_loader_criteria drops the NULL-extended rows of an outer join.
+"""with_loader_criteria goes in WHERE, not ON, for outerjoin() passed to select_from().
 
 Run: uv run --no-project --with 'sqlalchemy==2.1.10' python repro.py
 PASS exits 0, FAIL exits 1, anything else (an import error, say) exits 2.
@@ -50,16 +50,27 @@ def _only_visible_children(state):
         )
 
 
-# Neither of these parents has a visible child.
-EXPECTED = ["childless", "hidden-child"]
-
-CHILDLESS = {
-    "select_from(outerjoin(...))": select(Parent.name)
-    .select_from(outerjoin(Parent, Child))
-    .where(Child.id.is_(None)),
-    "Select.outerjoin(...)": select(Parent.name)
-    .outerjoin(Parent.children)
-    .where(Child.id.is_(None)),
+# Each case: a query through select_from(outerjoin(...)), the same query
+# through Select.outerjoin(), and the rows both should return.
+CASES = {
+    "columns": (
+        select(Parent.name, Child.id)
+        .select_from(outerjoin(Parent, Child))
+        .order_by(Parent.id),
+        select(Parent.name, Child.id).outerjoin(Parent.children).order_by(Parent.id),
+        [("has-child", 1), ("childless", None), ("hidden-child", None)],
+    ),
+    "anti-join": (
+        select(Parent.name)
+        .select_from(outerjoin(Parent, Child))
+        .where(Child.id.is_(None))
+        .order_by(Parent.id),
+        select(Parent.name)
+        .outerjoin(Parent.children)
+        .where(Child.id.is_(None))
+        .order_by(Parent.id),
+        [("childless",), ("hidden-child",)],
+    ),
 }
 
 
@@ -76,19 +87,27 @@ def main() -> int:
         )
         session.commit()
 
-    print(f"SQLAlchemy {sa.__version__}: parents with no visible child")
+    executed: list[str] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record(_conn, _cursor, statement, *_args):
+        executed.append(" ".join(statement.split()))
+
+    print(f"SQLAlchemy {sa.__version__}")
     failed = False
     with Session(engine) as session:
-        for label, stmt in CHILDLESS.items():
-            rows = session.execute(stmt).scalars().all()
-            ok = sorted(rows) == EXPECTED
-            failed |= not ok
-            print(f"  {'ok  ' if ok else 'FAIL'} {label:28} {rows}")
-            compiled = stmt.options(
-                with_loader_criteria(Child, Child.visible.is_(True))
-            ).compile(engine)
-            print("       " + " ".join(str(compiled).split()))
-    print(f"FAIL: expected {EXPECTED} from every form" if failed else "PASS")
+        for case, (via_select_from, via_outerjoin, expected) in CASES.items():
+            print(f"{case}: expected {expected}")
+            for label, stmt in (
+                ("select_from(outerjoin(...))", via_select_from),
+                ("Select.outerjoin(...)", via_outerjoin),
+            ):
+                rows = [tuple(row) for row in session.execute(stmt)]
+                ok = rows == expected
+                failed |= not ok
+                print(f"  {'ok  ' if ok else 'FAIL'} {label:28} {rows}")
+                print(f"       {executed[-1]}")
+    print("FAIL" if failed else "PASS")
     return 1 if failed else 0
 
 
