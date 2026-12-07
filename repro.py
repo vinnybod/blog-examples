@@ -40,7 +40,8 @@ class Child(Base):
     visible: Mapped[bool]
 
 
-# The global-filter recipe from the ORM docs (soft delete, multi-tenancy).
+# The global-filter recipe from the ORM docs (soft delete, multi-tenancy):
+# https://docs.sqlalchemy.org/en/21/orm/session_events.html#do-orm-execute-global-criteria
 @event.listens_for(Session, "do_orm_execute")
 def _only_visible_children(state):
     if state.is_select:
