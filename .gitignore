@@ -1,3 +1,2 @@
-.ijwb/
-bazel-*
+.direnv/
 __pycache__/
